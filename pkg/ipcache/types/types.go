@@ -145,6 +145,7 @@ func (e EndpointFlags) IsValid() bool {
 const (
 	FlagSkipTunnel    uint8 = 1 << iota
 	FlagRemoteCluster uint8 = 1 << 3
+	FlagMeshed        uint8 = 1 << 4
 )
 
 func (e EndpointFlags) Uint8() uint8 {

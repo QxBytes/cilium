@@ -3014,6 +3014,11 @@ func (e *Endpoint) GetContainerNetnsPath() string {
 	return e.containerNetnsPath
 }
 
+// GetContainerIfName returns the name of the interface inside the container.
+func (e *Endpoint) GetContainerIfName() string {
+	return e.containerIfName
+}
+
 func (e *Endpoint) SetContainerNetnsPath(path string) {
 	e.containerNetnsPath = path
 }

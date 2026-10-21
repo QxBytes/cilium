@@ -134,6 +134,10 @@ type IPCache struct {
 	ipToK8sMetadata   map[string]K8sMetadata
 	ipToEndpointFlags map[string]uint8
 
+	// meshedNamespaces are the ztunnel-enrolled namespaces. IPs with k8s
+	// metadata in one of them get FlagMeshed.
+	meshedNamespaces map[string]struct{}
+
 	listeners []IPIdentityMappingListener
 
 	// controllers manages the async controllers for this IPCache
@@ -351,6 +355,9 @@ func (ipc *IPCache) upsertLocked(
 	var newNamedPorts types.NamedPortMap
 	if k8sMeta != nil {
 		newNamedPorts = k8sMeta.NamedPorts
+		if _, ok := ipc.meshedNamespaces[k8sMeta.Namespace]; ok {
+			endpointFlags |= ipcacheTypes.FlagMeshed
+		}
 	}
 
 	scopedLog := ipc.logger
@@ -700,6 +707,39 @@ func (ipc *IPCache) dumpToListenerLocked(listener IPIdentityMappingListener) {
 			cidrCluster = addrCluster.AsPrefixCluster()
 		}
 		listener.OnIPIdentityCacheChange(Upsert, cidrCluster, nil, hostIP, nil, identity, encryptKey, k8sMeta, endpointFlags)
+	}
+}
+
+// SetMeshedNamespaces replaces the set of ztunnel-enrolled namespaces and
+// updates FlagMeshed on every IP with k8s metadata accordingly.
+func (ipc *IPCache) SetMeshedNamespaces(namespaces map[string]struct{}) {
+	ipc.mutex.Lock()
+	defer ipc.mutex.Unlock()
+
+	ipc.meshedNamespaces = namespaces
+	for ip, meta := range ipc.ipToK8sMetadata {
+		oldFlags := ipc.ipToEndpointFlags[ip]
+		newFlags := oldFlags &^ ipcacheTypes.FlagMeshed
+		if _, ok := namespaces[meta.Namespace]; ok {
+			newFlags |= ipcacheTypes.FlagMeshed
+		}
+		if newFlags == oldFlags {
+			continue
+		}
+		ipc.ipToEndpointFlags[ip] = newFlags
+
+		identity := ipc.ipToIdentityCache[ip]
+		if identity.shadowed {
+			continue
+		}
+		hostIP, encryptKey := ipc.getHostIPCacheRLocked(ip)
+		cidrCluster, err := cmtypes.ParsePrefixCluster(ip)
+		if err != nil {
+			cidrCluster = cmtypes.MustParseAddrCluster(ip).AsPrefixCluster()
+		}
+		for _, listener := range ipc.listeners {
+			listener.OnIPIdentityCacheChange(Upsert, cidrCluster, hostIP, hostIP, &identity, identity, encryptKey, &meta, newFlags)
+		}
 	}
 }
 

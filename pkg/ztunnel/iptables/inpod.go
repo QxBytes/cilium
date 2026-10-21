@@ -43,10 +43,12 @@ const (
 )
 
 // CreateInPodRules creates the iptables rules for ztunnels inpod mode.
+// steer exempts connections marked by the L4 policy steering program
+// (bpf/bpf_ztunnel_inpod.c) from the plaintext redirect.
 //
 // Note that this function is supposed to be called from within the pods
 // network namespace.
-func CreateInPodRules(logger *slog.Logger, runner iptables.Runner, ipv4Enabled, ipv6Enabled bool) error {
+func CreateInPodRules(logger *slog.Logger, runner iptables.Runner, ipv4Enabled, ipv6Enabled, steer bool) error {
 	if err := addLoopbackRoute(logger, ipv4Enabled, ipv6Enabled); err != nil {
 		return err
 	}
@@ -55,7 +57,7 @@ func CreateInPodRules(logger *slog.Logger, runner iptables.Runner, ipv4Enabled, 
 		return err
 	}
 
-	if err := addInPodRules(runner, ipv4Enabled, ipv6Enabled); err != nil {
+	if err := addInPodRules(runner, ipv4Enabled, ipv6Enabled, steer); err != nil {
 		return err
 	}
 
@@ -188,6 +190,10 @@ type rule struct {
 	table      string
 	chain      string
 	parameters []string
+
+	// first inserts a missing rule at the top of the chain, so it also takes
+	// effect in chains populated by an older agent.
+	first bool
 }
 
 // spec returns the rule parameters for the given IP family.
@@ -204,11 +210,11 @@ type ruleManager struct {
 }
 
 func (m *ruleManager) add(table, chain string, parameters ...string) {
-	m.rules = append(m.rules, rule{"", "", table, chain, parameters})
+	m.rules = append(m.rules, rule{table: table, chain: chain, parameters: parameters})
 }
 
 func (m *ruleManager) addVersioned(ipv4, ipv6, table, chain string, parameters ...string) {
-	m.rules = append(m.rules, rule{ipv4, ipv6, table, chain, parameters})
+	m.rules = append(m.rules, rule{ipv4: ipv4, ipv6: ipv6, table: table, chain: chain, parameters: parameters})
 }
 
 func replaceIPPlaceholder(args []string, ip string) []string {
@@ -235,7 +241,11 @@ func (m *ruleManager) install() error {
 			if exists {
 				continue
 			}
-			if _, err := f.run(append([]string{"-t", rule.table, "-A", rule.chain}, ruleSpec...)...); err != nil {
+			args := []string{"-t", rule.table, "-A", rule.chain}
+			if rule.first {
+				args = []string{"-t", rule.table, "-I", rule.chain, "1"}
+			}
+			if _, err := f.run(append(args, ruleSpec...)...); err != nil {
 				return fmt.Errorf("failed to insert %s rule (%s %s %v): %w", f, rule.table, rule.chain, ruleSpec, err)
 			}
 		}
@@ -274,6 +284,8 @@ func (m *ruleManager) createChains() error {
 //
 // Inbound Traffic (PREROUTING):
 //   - Packets with the inpod mark (0x539) get their connmark set to the tproxy mark (0x111)
+//   - With steer, packets marked 0x111 by the steering program are exempted from the
+//     plaintext redirect
 //   - Non-localhost TCP traffic without the inpod mark is redirected to ztunnel's inbound
 //     plaintext port (15006), except for traffic already destined to port 15008
 //
@@ -287,7 +299,7 @@ func (m *ruleManager) createChains() error {
 // The rules are created in custom chains (CILIUM_PREROUTING, CILIUM_OUTPUT) that are jumped
 // to from the standard PREROUTING and OUTPUT chains in both the mangle and nat tables.
 // This makes it easier to identify and manage Cilium-created rules.
-func addInPodRules(runner iptables.Runner, ipv4Enabled, ipv6Enabled bool) error {
+func addInPodRules(runner iptables.Runner, ipv4Enabled, ipv6Enabled, steer bool) error {
 	rm := ruleManager{families: families(runner, ipv4Enabled, ipv6Enabled)}
 
 	if err := rm.createChains(); err != nil {
@@ -313,6 +325,18 @@ func addInPodRules(runner iptables.Runner, ipv4Enabled, ipv6Enabled bool) error 
 		"--mark", inpodMark,
 		"-j", "CONNMARK",
 		"--set-xmark", inpodTproxyMark)
+
+	if steer {
+		// The steering program marks SYNs it assigned to ztunnel's HBONE
+		// listener; keep them away from the plaintext redirect below.
+		// -I CILIUM_PREROUTING 1 -p tcp -m mark --mark 0x111/0xfff -j ACCEPT
+		rm.rules = append(rm.rules, rule{
+			table:      "nat",
+			chain:      InpodPreroutingChain,
+			parameters: []string{"-p", "tcp", "-m", "mark", "--mark", inpodTproxyMark, "-j", "ACCEPT"},
+			first:      true,
+		})
+	}
 
 	// Anything that is not bound for localhost and does not have the mark, REDIRECT to ztunnel inbound plaintext port <INPLAINPORT>
 	// Skip 15008, which will go direct without redirect needed.

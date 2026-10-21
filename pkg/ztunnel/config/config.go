@@ -11,6 +11,7 @@ import (
 
 var DefaultConfig = Config{
 	EnableZTunnel:                  false,
+	EnableL4Policy:                 false,
 	EndpointEventChannelBufferSize: 1,
 }
 
@@ -19,11 +20,13 @@ var DefaultConfig = Config{
 // while the agent uses this Config struct for dependency injection.
 type Config struct {
 	EnableZTunnel                  bool
-	EndpointEventChannelBufferSize int `mapstructure:"ztunnel-endpoint-event-channel-buffer-size"`
+	EnableL4Policy                 bool `mapstructure:"enable-ztunnel-l4-policy"`
+	EndpointEventChannelBufferSize int  `mapstructure:"ztunnel-endpoint-event-channel-buffer-size"`
 }
 
 func (c Config) Flags(flags *pflag.FlagSet) {
 	flags.Bool("enable-ztunnel", false, "Use zTunnel as Cilium's encryption infrastructure")
+	flags.Bool("enable-ztunnel-l4-policy", false, "Enforce L4 network policy on zTunnel HBONE traffic. Requires zTunnel to preserve the workload destination port on the outer connection (PRESERVE_HBONE_DEST_PORT=true)")
 	flags.Int("ztunnel-endpoint-event-channel-buffer-size", 1, "Buffer size for the ztunnel endpoint event channel")
 	flags.MarkHidden("ztunnel-endpoint-event-channel-buffer-size")
 }
@@ -31,6 +34,9 @@ func (c Config) Flags(flags *pflag.FlagSet) {
 func (c Config) Validate() error {
 	if c.EndpointEventChannelBufferSize < 0 {
 		return fmt.Errorf("ztunnel-endpoint-event-channel-buffer-size must be non-negative, got %d", c.EndpointEventChannelBufferSize)
+	}
+	if c.EnableL4Policy && !c.EnableZTunnel {
+		return fmt.Errorf("enable-ztunnel-l4-policy requires enable-ztunnel")
 	}
 	return nil
 }

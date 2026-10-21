@@ -110,6 +110,12 @@ func detachSKBProgram(logger *slog.Logger, device netlink.Link, progName, bpffsD
 	return removeTCFilters(device, parent)
 }
 
+// AttachSKBProgram exports attachSKBProgram for programs managed outside the
+// loader.
+func AttachSKBProgram(logger *slog.Logger, device netlink.Link, prog *ebpf.Program, progName, bpffsDir string, parent uint32, tcxEnabled bool) error {
+	return attachSKBProgram(logger, device, prog, progName, bpffsDir, parent, tcxEnabled)
+}
+
 // upsertTCProgram attaches prog to device using a legacy tc bpf filter.
 // Existing programs with the same name but different priority are detached
 // after attaching the new program.

@@ -27,6 +27,7 @@ import (
 	"github.com/cilium/cilium/pkg/ztunnel/config"
 	ztunnelIptables "github.com/cilium/cilium/pkg/ztunnel/iptables"
 	"github.com/cilium/cilium/pkg/ztunnel/pb"
+	"github.com/cilium/cilium/pkg/ztunnel/steering"
 )
 
 const (
@@ -147,6 +148,9 @@ type serverParams struct {
 	EndpointManager endpointmanager.EndpointManager
 	IPTables        iptables.Runner
 
+	// Steerer is nil unless enable-ztunnel-l4-policy is set.
+	Steerer *steering.Steerer `optional:"true"`
+
 	// ZDSUnixAddr overrides the default ZDS unix socket address.
 	// If empty, config.DefaultZtunnelUnixAddress is used.
 	// This field is intended for testing purposes only.
@@ -179,6 +183,10 @@ type Server struct {
 	initialSnapshotSeeded chan struct{}
 	metrics               *Metrics
 	iptables              iptables.Runner
+
+	// steerer attaches the L4 policy steering program to enrolled pods. May
+	// be nil.
+	steerer *steering.Steerer
 }
 
 type zdsUpdate struct {
@@ -205,6 +213,7 @@ func newZDSServer(p serverParams) serverOut {
 		initialSnapshotSeeded: make(chan struct{}),
 		metrics:               p.Metrics,
 		iptables:              p.IPTables,
+		steerer:               p.Steerer,
 	}
 
 	zdsUnixAddr := defaultZDSUnixAddress
@@ -368,10 +377,15 @@ func (s *Server) EnrollEndpoint(ep *endpoint.Endpoint) error {
 	defer ns.Close()
 
 	if err = ns.Do(func() error {
-		return ztunnelIptables.CreateInPodRules(s.logger, s.iptables, option.Config.EnableIPv4, option.Config.EnableIPv6)
+		return ztunnelIptables.CreateInPodRules(s.logger, s.iptables, option.Config.EnableIPv4, option.Config.EnableIPv6, s.steerer != nil)
 	}); err != nil {
 		s.metrics.EnrollmentFailures.WithLabelValues("iptables_failed").Inc()
 		return fmt.Errorf("unable to setup iptable rules for ztunnel inpod mode: %w", err)
+	}
+
+	if err = s.attachSteerer(ns, ep); err != nil {
+		s.metrics.EnrollmentFailures.WithLabelValues("steering_failed").Inc()
+		return err
 	}
 
 	workload, err := endpointToWorkload(ep)
@@ -409,6 +423,18 @@ func (s *Server) EnrollEndpoint(ep *endpoint.Endpoint) error {
 	return nil
 }
 
+func (s *Server) attachSteerer(ns *netns.NetNS, ep *endpoint.Endpoint) error {
+	if s.steerer == nil {
+		return nil
+	}
+	if err := ns.Do(func() error {
+		return s.steerer.Attach(ep.GetID16(), ep.GetContainerIfName())
+	}); err != nil {
+		return fmt.Errorf("unable to attach ztunnel steering program: %w", err)
+	}
+	return nil
+}
+
 // removeInPodRules skips cleanup when the runtime has already removed the netns.
 func (s *Server) removeInPodRules(ep *endpoint.Endpoint) error {
 	ns, err := netns.OpenPinned(ep.GetContainerNetnsPath())
@@ -427,6 +453,12 @@ func (s *Server) removeInPodRules(ep *endpoint.Endpoint) error {
 	}
 	defer ns.Close()
 
+	if s.steerer != nil {
+		if err := ns.Do(steering.RemoveFilters); err != nil {
+			return fmt.Errorf("unable to remove ztunnel steering filters: %w", err)
+		}
+	}
+
 	if err := ns.Do(func() error {
 		return ztunnelIptables.DeleteInPodRules(s.iptables, option.Config.EnableIPv4, option.Config.EnableIPv6)
 	}); err != nil {
@@ -437,6 +469,11 @@ func (s *Server) removeInPodRules(ep *endpoint.Endpoint) error {
 
 func (s *Server) DisenrollEndpoint(ep *endpoint.Endpoint) error {
 	s.logger.Info("disenrolling endpoint from ztunnel", logfields.EndpointID, ep.GetID16())
+
+	// Unpin does not need the netns, which may already be gone.
+	if err := s.steerer.Unpin(ep.GetID16()); err != nil {
+		return fmt.Errorf("unable to detach ztunnel steering program: %w", err)
+	}
 
 	if err := s.removeInPodRules(ep); err != nil {
 		return err
@@ -518,10 +555,14 @@ func (s *Server) sendInitialSnapshot(zc *ztunnelConn) error {
 		}
 
 		if err = ns.Do(func() error {
-			return ztunnelIptables.CreateInPodRules(s.logger, s.iptables, option.Config.EnableIPv4, option.Config.EnableIPv6)
+			return ztunnelIptables.CreateInPodRules(s.logger, s.iptables, option.Config.EnableIPv4, option.Config.EnableIPv6, s.steerer != nil)
 		}); err != nil {
 			ns.Close()
 			return fmt.Errorf("unable to setup iptable rules for ztunnel inpod mode: %w", err)
+		}
+		if err = s.attachSteerer(ns, ep); err != nil {
+			ns.Close()
+			return err
 		}
 		ns.Close()
 

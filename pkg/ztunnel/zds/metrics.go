@@ -48,7 +48,7 @@ func NewMetrics() *Metrics {
 				Namespace: metrics.Namespace,
 				Subsystem: subsystem,
 				Name:      "enrollment_failures_total",
-				Help:      "Total number of endpoint enrollment failures to ztunnel by status (netns_failed, iptables_failed, send_failed, conversion_failed)",
+				Help:      "Total number of endpoint enrollment failures to ztunnel by status (netns_failed, iptables_failed, steering_failed, send_failed, conversion_failed)",
 			},
 			[]string{labelStatus},
 		),

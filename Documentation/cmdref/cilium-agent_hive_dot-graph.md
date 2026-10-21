@@ -122,6 +122,7 @@ cilium-agent hive dot-graph [flags]
       --enable-wireguard[=true|false]                             Enable WireGuard
       --enable-xt-socket-fallback[=true|false]                    Enable fallback for missing xt_socket module (default true)
       --enable-ztunnel[=true|false]                               Use zTunnel as Cilium's encryption infrastructure
+      --enable-ztunnel-l4-policy[=true|false]                     Enforce L4 network policy on zTunnel HBONE traffic. Requires zTunnel to preserve the workload destination port on the outer connection (PRESERVE_HBONE_DEST_PORT=true)
       --endpoint-bpf-prog-watchdog-interval duration              Interval to trigger endpoint BPF programs load check watchdog (default 30s)
       --endpoint-policy-update-timeout duration                   Timeout duration for Endpoint policy updates (default 10s)
       --endpoint-regen-interval duration                          Periodically recalculate and re-apply endpoint configuration. Set to 0 to disable (default 2m0s)

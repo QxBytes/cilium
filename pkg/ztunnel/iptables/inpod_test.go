@@ -39,7 +39,7 @@ func TestPrivilegedCreateInPodRules(t *testing.T) {
 			}
 		}
 
-		err = CreateInPodRules(slog.Default(), execRunner{t}, true, true)
+		err = CreateInPodRules(slog.Default(), execRunner{t}, true, true, false)
 		require.NoError(t, err)
 
 		// Verify IPv4 rules
@@ -88,15 +88,15 @@ func TestPrivilegedCreateInPodRulesIdempotency(t *testing.T) {
 		require.NoError(t, netlink.LinkSetUp(link))
 
 		// First call - creates all rules, routes, and chains
-		err = CreateInPodRules(slog.Default(), execRunner{t}, true, true)
+		err = CreateInPodRules(slog.Default(), execRunner{t}, true, true, false)
 		require.NoError(t, err, "First call to CreateInPodRules should succeed")
 
 		// Second call - should handle existing rules/routes/chains without error
-		err = CreateInPodRules(slog.Default(), execRunner{t}, true, true)
+		err = CreateInPodRules(slog.Default(), execRunner{t}, true, true, false)
 		require.NoError(t, err, "Second call to CreateInPodRules should succeed (idempotency)")
 
 		// Third call - verify it's truly idempotent
-		err = CreateInPodRules(slog.Default(), execRunner{t}, true, true)
+		err = CreateInPodRules(slog.Default(), execRunner{t}, true, true, false)
 		require.NoError(t, err, "Third call to CreateInPodRules should succeed (idempotency)")
 
 		return nil
@@ -240,11 +240,11 @@ func TestPrivilegedAddExistingIPTablesRules(t *testing.T) {
 		require.NoError(t, err)
 
 		// Install rules first time
-		err = addInPodRules(execRunner{t}, true, true)
+		err = addInPodRules(execRunner{t}, true, true, false)
 		require.NoError(t, err, "First call to addInPodRules should succeed")
 
 		// Install rules second time - should not error (rules already exist)
-		err = addInPodRules(execRunner{t}, true, true)
+		err = addInPodRules(execRunner{t}, true, true, false)
 		require.NoError(t, err, "Second call to addInPodRules should succeed")
 
 		// Verify that rules weren't duplicated
@@ -275,7 +275,7 @@ func TestPrivilegedDeleteInPodRules(t *testing.T) {
 		require.NoError(t, netlink.LinkSetUp(link))
 
 		// First create all rules
-		err = CreateInPodRules(slog.Default(), execRunner{t}, true, true)
+		err = CreateInPodRules(slog.Default(), execRunner{t}, true, true, false)
 		require.NoError(t, err, "CreateInPodRules should succeed")
 
 		// Verify rules exist before deletion
@@ -348,7 +348,7 @@ func TestPrivilegedDeleteInPodRulesIdempotency(t *testing.T) {
 		require.NoError(t, netlink.LinkSetUp(link))
 
 		// Create rules
-		err = CreateInPodRules(slog.Default(), execRunner{t}, true, true)
+		err = CreateInPodRules(slog.Default(), execRunner{t}, true, true, false)
 		require.NoError(t, err, "CreateInPodRules should succeed")
 
 		// First deletion - should succeed
@@ -482,7 +482,7 @@ func TestPrivilegedDeleteInPodChains(t *testing.T) {
 		require.NoError(t, netlink.LinkSetUp(link))
 
 		// Create chains and add some rules
-		err = addInPodRules(execRunner{t}, true, true)
+		err = addInPodRules(execRunner{t}, true, true, false)
 		require.NoError(t, err, "addInPodRules should succeed")
 
 		// Verify chains exist before deletion
@@ -525,6 +525,35 @@ func runIPTablesCommand(t *testing.T, cmd string, args ...string) ([]byte, error
 	ctx, cancel := context.WithTimeout(t.Context(), defaults.ExecTimeout)
 	defer cancel()
 	return exec.CommandContext(ctx, cmd, args...).Output()
+}
+
+func TestPrivilegedInPodSteerRule(t *testing.T) {
+	testutils.PrivilegedTest(t)
+
+	ns := netns.NewNetNS(t)
+	ns.Do(func() error {
+		link, err := safenetlink.LinkByName("lo")
+		require.NoError(t, err)
+		require.NoError(t, netlink.LinkSetUp(link))
+
+		// Steering added to chains populated without it must still come first.
+		require.NoError(t, CreateInPodRules(slog.Default(), execRunner{t}, true, true, false))
+		require.NoError(t, CreateInPodRules(slog.Default(), execRunner{t}, true, true, true))
+		require.NoError(t, CreateInPodRules(slog.Default(), execRunner{t}, true, true, true))
+
+		for _, cmd := range []string{"iptables", "ip6tables"} {
+			var chain []string
+			for _, r := range getIPTablesRules(t, cmd, "nat") {
+				if strings.HasPrefix(r, "-A "+InpodPreroutingChain+" ") {
+					chain = append(chain, r)
+				}
+			}
+			require.Len(t, chain, 2, cmd)
+			require.Equal(t, "-A CILIUM_PREROUTING -p tcp -m mark --mark 0x111/0xfff -j ACCEPT", chain[0], cmd)
+			require.Contains(t, chain[1], "-j REDIRECT --to-ports 15006", cmd)
+		}
+		return nil
+	})
 }
 
 func getIPTablesRules(t *testing.T, cmd, table string) []string {

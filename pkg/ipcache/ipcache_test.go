@@ -17,6 +17,7 @@ import (
 
 	cmtypes "github.com/cilium/cilium/pkg/clustermesh/types"
 	identityPkg "github.com/cilium/cilium/pkg/identity"
+	ipcacheTypes "github.com/cilium/cilium/pkg/ipcache/types"
 	"github.com/cilium/cilium/pkg/labels"
 	"github.com/cilium/cilium/pkg/source"
 	testidentity "github.com/cilium/cilium/pkg/testutils/identity"
@@ -968,4 +969,66 @@ func TestIPCacheShadowedCIDRRevivalUsesCurrentAttributes(t *testing.T) {
 	require.Equal(t, cidrKey, event.encryptKey)
 	require.Equal(t, cidrMeta, event.k8sMeta)
 	require.Equal(t, cidrFlags, event.endpointFlags)
+}
+
+type flagsListener struct {
+	flags map[string]uint8
+}
+
+func (fl *flagsListener) OnIPIdentityCacheChange(modType CacheModification,
+	cidrCluster cmtypes.PrefixCluster, oldHostIP, newHostIP net.IP, oldID *Identity,
+	newID Identity, encryptKey uint8, k8sMeta *K8sMetadata, endpointFlags uint8) {
+	if modType == Upsert {
+		fl.flags[cidrCluster.AddrCluster().Addr().String()] = endpointFlags
+	}
+}
+
+func TestIPCacheMeshedNamespaces(t *testing.T) {
+	t.Parallel()
+	s := setupIPCacheTestSuite(t)
+	ipc := s.IPIdentityCache
+
+	meshed := map[string]struct{}{"mesh": {}}
+	ipc.SetMeshedNamespaces(meshed)
+
+	upsert := func(ip, ns string) {
+		_, err := ipc.Upsert(ip, nil, 0, &K8sMetadata{Namespace: ns, PodName: ip},
+			Identity{ID: 1000, Source: source.Kubernetes})
+		require.NoError(t, err)
+	}
+	upsert("10.0.0.1", "mesh")
+	upsert("10.0.0.2", "plain")
+	_, err := ipc.Upsert("10.0.0.3", nil, 0, nil, Identity{ID: 1000, Source: source.Kubernetes})
+	require.NoError(t, err)
+
+	require.Equal(t, ipcacheTypes.FlagMeshed, ipc.getEndpointFlags("10.0.0.1"))
+	require.Zero(t, ipc.getEndpointFlags("10.0.0.2"))
+	require.Zero(t, ipc.getEndpointFlags("10.0.0.3"))
+
+	fl := &flagsListener{flags: map[string]uint8{}}
+	ipc.AddListener(fl)
+	require.Equal(t, ipcacheTypes.FlagMeshed, fl.flags["10.0.0.1"])
+
+	// Enrolling a namespace flags its existing IPs and notifies only for them.
+	fl.flags = map[string]uint8{}
+	ipc.SetMeshedNamespaces(map[string]struct{}{"mesh": {}, "plain": {}})
+	require.Equal(t, map[string]uint8{"10.0.0.2": ipcacheTypes.FlagMeshed}, fl.flags)
+	require.Equal(t, ipcacheTypes.FlagMeshed, ipc.getEndpointFlags("10.0.0.2"))
+
+	// Unenrolling clears the flag.
+	fl.flags = map[string]uint8{}
+	ipc.SetMeshedNamespaces(map[string]struct{}{"plain": {}})
+	require.Equal(t, map[string]uint8{"10.0.0.1": 0}, fl.flags)
+	require.Zero(t, ipc.getEndpointFlags("10.0.0.1"))
+
+	// Re-upserting an unenrolled pod does not bring the flag back.
+	upsert("10.0.0.1", "mesh")
+	require.Zero(t, ipc.getEndpointFlags("10.0.0.1"))
+
+	// Other flags are preserved.
+	ipc.mutex.Lock()
+	ipc.ipToEndpointFlags["10.0.0.2"] |= ipcacheTypes.FlagSkipTunnel
+	ipc.mutex.Unlock()
+	ipc.SetMeshedNamespaces(nil)
+	require.Equal(t, ipcacheTypes.FlagSkipTunnel, ipc.getEndpointFlags("10.0.0.2"))
 }
