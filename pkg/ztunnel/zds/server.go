@@ -19,6 +19,7 @@ import (
 
 	"github.com/cilium/cilium/pkg/endpoint"
 	"github.com/cilium/cilium/pkg/endpointmanager"
+	"github.com/cilium/cilium/pkg/envoy"
 	"github.com/cilium/cilium/pkg/lock"
 	"github.com/cilium/cilium/pkg/logging/logfields"
 	"github.com/cilium/cilium/pkg/netns"
@@ -144,6 +145,7 @@ type serverParams struct {
 	Metrics   *Metrics
 
 	EndpointManager endpointmanager.EndpointManager
+	EnvoyXDS        envoy.XDSServer `optional:"true"`
 
 	// ZDSUnixAddr overrides the default ZDS unix socket address.
 	// If empty, config.DefaultZtunnelUnixAddress is used.
@@ -176,6 +178,12 @@ type Server struct {
 	updates               chan zdsUpdate // updates to send to ztunnel
 	initialSnapshotSeeded chan struct{}
 	metrics               *Metrics
+	l7Policy              bool
+	envoyXDS              envoy.XDSServer
+	l7Context             context.Context
+	l7Mutex               lock.Mutex
+	l7                    map[uint16]*l7Endpoint
+	l7Workers             sync.WaitGroup
 }
 
 type zdsUpdate struct {
@@ -210,6 +218,10 @@ func newZDSServer(p serverParams) serverOut {
 
 	var wg sync.WaitGroup
 	ctx, cancel := context.WithCancel(context.Background())
+	server.l7Policy = p.Config.L7Policy
+	server.envoyXDS = p.EnvoyXDS
+	server.l7Context = ctx
+	server.l7 = make(map[uint16]*l7Endpoint)
 	p.Lifecycle.Append(cell.Hook{
 		OnStart: func(hc cell.HookContext) error {
 			err := os.RemoveAll(zdsUnixAddr)
@@ -240,6 +252,7 @@ func newZDSServer(p serverParams) serverOut {
 		},
 		OnStop: func(hc cell.HookContext) error {
 			cancel()
+			server.l7Workers.Wait()
 			wg.Wait()
 			return nil
 		},
@@ -369,6 +382,9 @@ func (s *Server) EnrollEndpoint(ep *endpoint.Endpoint) error {
 		s.metrics.EnrollmentFailures.WithLabelValues("iptables_failed").Inc()
 		return fmt.Errorf("unable to setup iptable rules for ztunnel inpod mode: %w", err)
 	}
+	if err := s.startL7(ep, ns); err != nil {
+		return fmt.Errorf("prepare HTTP enforcement: %w", err)
+	}
 
 	workload, err := endpointToWorkload(ep)
 	if err != nil {
@@ -412,17 +428,23 @@ func (s *Server) removeInPodRules(ep *endpoint.Endpoint) error {
 		s.logger.Info("netns already gone, skipping in-pod cleanup during disenroll",
 			logfields.EndpointID, ep.GetID16(),
 		)
-		return nil
-	}
-	if err != nil {
+		ns = nil
+	} else if err != nil {
 		s.logger.Error("failed to open netns file",
 			logfields.EndpointID, ep.GetID16(),
 			logfields.Error, err,
 		)
 		return err
 	}
-	defer ns.Close()
-
+	if ns != nil {
+		defer ns.Close()
+	}
+	if err := s.stopL7(ep, ns); err != nil {
+		return fmt.Errorf("remove HTTP enforcement: %w", err)
+	}
+	if ns == nil {
+		return nil
+	}
 	if err := ns.Do(func() error {
 		return iptables.DeleteInPodRules(s.logger, option.Config.EnableIPv4, option.Config.EnableIPv6)
 	}); err != nil {
@@ -502,6 +524,9 @@ func (s *Server) sendInitialSnapshot(zc *ztunnelConn) error {
 			s.logger.Warn("skipping endpoint with missing netns during initial snapshot",
 				logfields.EndpointID, ep.GetID16(),
 			)
+			if err := s.stopL7(ep, nil); err != nil {
+				return fmt.Errorf("remove stale HTTP enforcement: %w", err)
+			}
 			delete(s.endpointCache, ep.GetID16())
 			continue
 		}
@@ -518,6 +543,10 @@ func (s *Server) sendInitialSnapshot(zc *ztunnelConn) error {
 		}); err != nil {
 			ns.Close()
 			return fmt.Errorf("unable to setup iptable rules for ztunnel inpod mode: %w", err)
+		}
+		if err := s.startL7(ep, ns); err != nil {
+			ns.Close()
+			return fmt.Errorf("restore HTTP enforcement: %w", err)
 		}
 		ns.Close()
 

@@ -405,6 +405,7 @@ func TestPrivilegedZDSDisenrollMissingNetns(t *testing.T) {
 	// a netns path that no longer exists so OpenPinned returns ENOENT.
 	ep.SetContainerNetnsPath(filepath.Join(t.TempDir(), "missing-netns"))
 
+	state, proxy := seedL7Cleanup(t, server, ep)
 	disenrollDone := make(chan error, 1)
 	go func() { disenrollDone <- server.DisenrollEndpoint(ep) }()
 
@@ -422,6 +423,8 @@ func TestPrivilegedZDSDisenrollMissingNetns(t *testing.T) {
 	_, ok := server.endpointCache[ep.GetID16()]
 	server.endpointCacheMutex.Unlock()
 	require.False(t, ok, "endpoint should be evicted from cache when netns is gone")
+	require.Empty(t, server.l7)
+	require.Equal(t, state.resources, proxy.deleted)
 }
 
 // TestPrivilegedZDSDisenrollNetnsOpenError verifies that a non-ENOENT failure to

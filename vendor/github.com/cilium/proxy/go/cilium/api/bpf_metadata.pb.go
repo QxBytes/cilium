@@ -90,6 +90,19 @@ type BpfMetadata struct {
 	// Configuration for the source of Cilium xDS updates.
 	// Used for all cilium-specific xDS protocol, e.g., NPHDS, NPDS, and Secrets (SDS) therein.
 	CiliumConfigSource *v3.ConfigSource `protobuf:"bytes,16,opt,name=cilium_config_source,json=ciliumConfigSource,proto3" json:"cilium_config_source,omitempty"`
+	// Experimental plaintext workload interception. Empty preserves the host-network datapath.
+	// Absolute, workload-unique network namespace path visible to the privileged starter.
+	// Requires CAP_SYS_ADMIN in the starter and the maintained Envoy socket-creation patch.
+	// Listener socket_address.network_namespace_filepath must contain the same path,
+	// so Envoy also isolates listener collision detection, reuse and draining by namespace.
+	NetworkNamespace string `protobuf:"bytes,17,opt,name=network_namespace,json=networkNamespace,proto3" json:"network_namespace,omitempty"`
+	// Local endpoint whose existing NPDS policy is enforced. Required with network_namespace.
+	WorkloadIp       string `protobuf:"bytes,18,opt,name=workload_ip,json=workloadIp,proto3" json:"workload_ip,omitempty"`
+	WorkloadIdentity uint32 `protobuf:"varint,19,opt,name=workload_identity,json=workloadIdentity,proto3" json:"workload_identity,omitempty"`
+	// Explicit marks for workload-namespace sockets. Both are required in namespace mode;
+	// there are deliberately no ztunnel bypass-mark defaults.
+	UpstreamSocketMark *uint32 `protobuf:"varint,20,opt,name=upstream_socket_mark,json=upstreamSocketMark,proto3,oneof" json:"upstream_socket_mark,omitempty"`
+	ListenerSocketMark *uint32 `protobuf:"varint,21,opt,name=listener_socket_mark,json=listenerSocketMark,proto3,oneof" json:"listener_socket_mark,omitempty"`
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
 }
@@ -236,11 +249,46 @@ func (x *BpfMetadata) GetCiliumConfigSource() *v3.ConfigSource {
 	return nil
 }
 
+func (x *BpfMetadata) GetNetworkNamespace() string {
+	if x != nil {
+		return x.NetworkNamespace
+	}
+	return ""
+}
+
+func (x *BpfMetadata) GetWorkloadIp() string {
+	if x != nil {
+		return x.WorkloadIp
+	}
+	return ""
+}
+
+func (x *BpfMetadata) GetWorkloadIdentity() uint32 {
+	if x != nil {
+		return x.WorkloadIdentity
+	}
+	return 0
+}
+
+func (x *BpfMetadata) GetUpstreamSocketMark() uint32 {
+	if x != nil && x.UpstreamSocketMark != nil {
+		return *x.UpstreamSocketMark
+	}
+	return 0
+}
+
+func (x *BpfMetadata) GetListenerSocketMark() uint32 {
+	if x != nil && x.ListenerSocketMark != nil {
+		return *x.ListenerSocketMark
+	}
+	return 0
+}
+
 var File_cilium_api_bpf_metadata_proto protoreflect.FileDescriptor
 
 const file_cilium_api_bpf_metadata_proto_rawDesc = "" +
 	"\n" +
-	"\x1dcilium/api/bpf_metadata.proto\x12\x06cilium\x1a(envoy/config/core/v3/config_source.proto\x1a\x1egoogle/protobuf/duration.proto\x1a\x17validate/validate.proto\"\xea\x06\n" +
+	"\x1dcilium/api/bpf_metadata.proto\x12\x06cilium\x1a(envoy/config/core/v3/config_source.proto\x1a\x1egoogle/protobuf/duration.proto\x1a\x17validate/validate.proto\"\x85\t\n" +
 	"\vBpfMetadata\x12\x19\n" +
 	"\bbpf_root\x18\x01 \x01(\tR\abpfRoot\x12\x1d\n" +
 	"\n" +
@@ -259,8 +307,16 @@ const file_cilium_api_bpf_metadata_proto_rawDesc = "" +
 	"\tuse_nphds\x18\r \x01(\bR\buseNphds\x12A\n" +
 	"\x0fcache_entry_ttl\x18\x0e \x01(\v2\x19.google.protobuf.DurationR\rcacheEntryTtl\x12E\n" +
 	"\x11cache_gc_interval\x18\x0f \x01(\v2\x19.google.protobuf.DurationR\x0fcacheGcInterval\x12T\n" +
-	"\x14cilium_config_source\x18\x10 \x01(\v2\".envoy.config.core.v3.ConfigSourceR\x12ciliumConfigSourceB!\n" +
-	"\x1f_original_source_so_linger_timeB.Z,github.com/cilium/proxy/go/cilium/api;ciliumb\x06proto3"
+	"\x14cilium_config_source\x18\x10 \x01(\v2\".envoy.config.core.v3.ConfigSourceR\x12ciliumConfigSource\x12+\n" +
+	"\x11network_namespace\x18\x11 \x01(\tR\x10networkNamespace\x12\x1f\n" +
+	"\vworkload_ip\x18\x12 \x01(\tR\n" +
+	"workloadIp\x12+\n" +
+	"\x11workload_identity\x18\x13 \x01(\rR\x10workloadIdentity\x125\n" +
+	"\x14upstream_socket_mark\x18\x14 \x01(\rH\x01R\x12upstreamSocketMark\x88\x01\x01\x125\n" +
+	"\x14listener_socket_mark\x18\x15 \x01(\rH\x02R\x12listenerSocketMark\x88\x01\x01B!\n" +
+	"\x1f_original_source_so_linger_timeB\x17\n" +
+	"\x15_upstream_socket_markB\x17\n" +
+	"\x15_listener_socket_markB.Z,github.com/cilium/proxy/go/cilium/api;ciliumb\x06proto3"
 
 var (
 	file_cilium_api_bpf_metadata_proto_rawDescOnce sync.Once

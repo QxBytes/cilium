@@ -19,16 +19,21 @@ var DefaultConfig = Config{
 // while the agent uses this Config struct for dependency injection.
 type Config struct {
 	EnableZTunnel                  bool
-	EndpointEventChannelBufferSize int `mapstructure:"ztunnel-endpoint-event-channel-buffer-size"`
+	EndpointEventChannelBufferSize int  `mapstructure:"ztunnel-endpoint-event-channel-buffer-size"`
+	L7Policy                       bool `mapstructure:"ztunnel-l7-policy"`
 }
 
 func (c Config) Flags(flags *pflag.FlagSet) {
 	flags.Bool("enable-ztunnel", false, "Use zTunnel as Cilium's encryption infrastructure")
 	flags.Int("ztunnel-endpoint-event-channel-buffer-size", 1, "Buffer size for the ztunnel endpoint event channel")
 	flags.MarkHidden("ztunnel-endpoint-event-channel-buffer-size")
+	flags.Bool("ztunnel-l7-policy", false, "Experimental policy-aware TCP interception for enrolled workloads (requires matching Envoy support)")
 }
 
 func (c Config) Validate() error {
+	if c.L7Policy && !c.EnableZTunnel {
+		return fmt.Errorf("ztunnel-l7-policy requires enable-ztunnel")
+	}
 	if c.EndpointEventChannelBufferSize < 0 {
 		return fmt.Errorf("ztunnel-endpoint-event-channel-buffer-size must be non-negative, got %d", c.EndpointEventChannelBufferSize)
 	}
